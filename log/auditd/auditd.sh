@@ -2,37 +2,21 @@
 set -o pipefail
 GITHUB_URL="https://raw.githubusercontent.com/BYU-CCDC/public-ccdc-resources/main"
 GETOPT_SPEC="g:l:"
-INTEGRITY_PLUGIN_SOURCE="log/auditd/integrity-plugin.sh"
-INTEGRITY_PLUGIN="/usr/local/sbin/integrity-plugin.sh"
-INTEGRITY_CONF="/etc/audit/plugins.d/integrity.conf"
-INTEGRITY_BASELINE="/root/clean"
-INTEGRITY_LOG="/var/log/integrity-alerts.jsonl"
-
-# CCDC already watches this file with CCDC_modify_ssh_config.
-INTEGRITY_EXISTING_WATCHES=(
-    /etc/ssh/sshd_config
-)
-
-# These files get new watches appended to ccdc.rules.
-INTEGRITY_NEW_WATCHES=(
-    # /etc/sudoers
-)
 
 function source_libsh {
-    # If run from a cloned GitHub repo, source lib.sh from the repo
+    # If run from a cloned GitHub repo, source lib.sh from the repo.
     local script_path="$(realpath "$0")"
-    if [[ "$script_path" == *public-ccdc-resources* ]]; then
-        resources_path="$(dirname "$(dirname "$(realpath "$0")")")"
-        source "$resources_path/linux/lib.sh"
-    # If downloaded in current directory, source it
+    if [[ "$script_path" == *public-ccdc-resources* && -f "$(dirname "$script_path")/../../linux/lib.sh" ]]; then
+        source "$(dirname "$script_path")/../../linux/lib.sh"
+    elif [[ "$LOCAL" == true && -f "$GITHUB_URL/linux/lib.sh" ]]; then
+        source "$GITHUB_URL/linux/lib.sh"
     elif [ -f "lib.sh" ]; then
-        source lib.sh
-    # Otherwise, source it from GitHub
+        source ./lib.sh
     else
         echo "Attempting to fetch lib.sh from GitHub..."
         libsh=$(curl -fsSL "$GITHUB_URL/linux/lib.sh")
         if [ $? -ne 0 ]; then
-            libsh=$(wget -qO- "$GITHUB_URL/linux/lib.sh")
+            libsh=$(wget -qO - "$GITHUB_URL/linux/lib.sh")
             if [ $? -ne 0 ]; then
                 echo "ERROR: Failed to fetch lib.sh"
                 exit 1
@@ -42,7 +26,6 @@ function source_libsh {
         echo "$libsh" > lib.sh
     fi
 
-    # Check that lib.sh was sourced successfully
     if ! declare -F get_os_info >/dev/null; then
         echo "ERROR: lib.sh source failed"
         exit 1
@@ -53,111 +36,61 @@ function download_or_local {
     local resource=$1
     local output=$2
 
-    if [[ -z "${resource:-}" ]]; then
-        log_error "Resource is required"
+    if [[ -z "$resource" || -z "$output" ]]; then
+        log_error "Resource and output are required"
         return 1
     fi
 
-    if [[ -z "${output:-}" ]]; then
-        log_error "Output is required"
-        return 1
-    fi
-
-    if [[ "$LOCAL" == "true" && "$resource" == "$GITHUB_URL"* ]]; then
-        # Assume the URL is a local file path
+    if [[ "$LOCAL" == true && "$resource" == "$GITHUB_URL"* ]]; then
         if [[ ! -f "$resource" ]]; then
             log_error "Local file not found: $resource"
             return 1
         fi
-        cp "$resource" "$output"
+        cp "$resource" "$output" || return 1
         log_debug "Copied from local Github to $output"
         return 0
     fi
 
-    download "$resource" "$output"
-    if [ $? -ne 0 ]; then
+    if ! download "$resource" "$output"; then
         log_error "Failed to download $resource"
         return 1
     fi
 }
 
-# Execution starts here
-if [ "$EUID" -ne 0 ]; then
-    echo "Error: please run this script as root"
-    exit 1
-fi
+function install_integrity_plugin {
+    # Each of these paths already has a watch in ccdc.rules.
+    local baseline_paths=(
+        /etc/ssh/sshd_config
+        /etc/passwd
+        /etc/services
+        /etc/sudoers
+    )
+    local plugin_tmp watched
+    local plugin=/usr/local/sbin/integrity-plugin.sh
+    local config=/etc/audit/plugins.d/integrity.conf
+    local log=/var/log/integrity-alerts.jsonl
 
-# Have to process -g and -l first so that $GITHUB_URL is set before lib.sh is sourced
-while getopts "$GETOPT_SPEC" opt; do
-    case "$opt" in
-        g)
-            # Trim trailing slash if present
-            GITHUB_URL="${OPTARG%/}"
-            ;;
-        l)
-            LOCAL=true
-            GITHUB_URL="$(realpath "$OPTARG")"  # Use local path for GITHUB_URL
-            ;;
-    esac
-done
-OPTIND=1
-
-# Get library functions
-source_libsh
-get_os_info || { log_error "Failed to detect OS information"; exit 1; }
-
-# Install auditd package
-log_info "Installing auditd package"
-install_package auditd 2>/dev/null
-if [ $? -ne 0 ]; then
-    install_package audit 2>/dev/null
-    if [ $? -ne 0 ]; then
-        log_error "Failed to install auditd or audit package"
-        exit 1
+    if [[ ! -x /usr/bin/python3 ]]; then
+        install_package python3 || return 1
     fi
-fi
 
-# Add custom rules
-log_info "Adding custom audit rules"
-if ! [ -d "/etc/audit/rules.d/" ]; then
-    log_error "Could not locate audit rules directory"
-    exit 1
-fi
+    plugin_tmp=$(mktemp) || return 1
+    if ! download_or_local "$GITHUB_URL/log/auditd/integrity-plugin.sh" "$plugin_tmp" ||
+       [[ $(head -n 1 "$plugin_tmp") != '#!/bin/bash' ]] ||
+       ! bash -n "$plugin_tmp" ||
+       ! install -o root -g root -m 0750 "$plugin_tmp" "$plugin"; then
+        rm -f -- "$plugin_tmp"
+        log_error "Failed to install the integrity plugin"
+        return 1
+    fi
+    rm -f -- "$plugin_tmp"
 
-# Download custom rule file
-custom_rule_file="/etc/audit/rules.d/ccdc.rules"
-if ! download_or_local "$GITHUB_URL/log/auditd/ccdc.rules" "$custom_rule_file"; then
-    log_error "Failed to retrieve custom audit rules"
-    exit 1
-fi
-chown root:root "$custom_rule_file"
-chmod 600 "$custom_rule_file"
-
-# Add home directory rules
-# TODO: suppress output?
-echo '' | tee -a "$custom_rule_file" > /dev/null
-for dir in /home/*; do
-    if [ -d "$dir" ]; then
-        echo "-w ${dir}/.ssh/ -p w -k CCDC_modify_ssh_user" | tee -a "$custom_rule_file" > /dev/null
-
-        if [ -f "$dir/.bashrc" ]; then
-            echo "-w ${dir}/.bashrc -p w -k CCDC_modify_bashrc_user" | tee -a "$custom_rule_file" > /dev/null
+    # Preserve existing baselines when the installer runs again.
+    install -d -o root -g root -m 0700 /root/clean || return 1
+    for watched in "${baseline_paths[@]}"; do
+        if [[ ! -f "$watched" ]]; then
+            log_info "Skipping integrity baseline for missing file: $watched"
+            continue
         fi
-    fi
-done
-
-# Reload auditd
-augenrules --load > /dev/null 2>&1
-
-# Enable/start auditd
-enable_start_service auditd
-if [ $? -ne 0 ]; then
-    enable_start_service audit
-fi
-
-# TODO: check that rules were loaded successfully
-
-if [ "$VERBOSE" == true ]; then
-    log_debug "Applied rules:"
-    auditctl -l
-fi
+        if [[ ! -f "/root/clean$watched" ]]; then
+            (cd / && cp -p --parents -- "${watched#/}" /root/clean/) || return 1
