@@ -4,7 +4,7 @@
 # diff each file named in that event against its baseline copy and
 # append the diff (plus who made the change) to the alert log.
 #
-# Install to: /usr/local/sbin/integrity-plugin.sh   (chmod 755, owner root)
+# Install to: /usr/local/sbin/integrity-plugin.sh   (chmod 750, owner root)
 # Baselines:  $CLEAN + <real path>, e.g. /root/clean/etc/ssh/sshd_config
 
 CLEAN=/root/clean
