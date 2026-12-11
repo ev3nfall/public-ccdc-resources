@@ -2,6 +2,21 @@
 set -o pipefail
 GITHUB_URL="https://raw.githubusercontent.com/BYU-CCDC/public-ccdc-resources/main"
 GETOPT_SPEC="g:l:"
+INTEGRITY_PLUGIN_SOURCE="log/auditd/integrity-plugin.sh"
+INTEGRITY_PLUGIN="/usr/local/sbin/integrity-plugin.sh"
+INTEGRITY_CONF="/etc/audit/plugins.d/integrity.conf"
+INTEGRITY_BASELINE="/root/clean"
+INTEGRITY_LOG="/var/log/integrity-alerts.jsonl"
+
+# CCDC already watches this file with CCDC_modify_ssh_config.
+INTEGRITY_EXISTING_WATCHES=(
+    /etc/ssh/sshd_config
+)
+
+# These files get new watches appended to ccdc.rules.
+INTEGRITY_NEW_WATCHES=(
+    # /etc/sudoers
+)
 
 function source_libsh {
     # If run from a cloned GitHub repo, source lib.sh from the repo
