@@ -4,7 +4,7 @@
 # diff each file named in that event against its baseline copy and
 # append the diff (plus who made the change) to the alert log.
 #
-# Install to: /usr/local/sbin/integrity-plugin.sh   (chmod 750, owner root)
+# Install to: /usr/local/sbin/integrity-plugin.sh   (chmod 755, owner root)
 # Baselines:  $CLEAN + <real path>, e.g. /root/clean/etc/ssh/sshd_config
 
 CLEAN=/root/clean
@@ -48,6 +48,9 @@ while read -r line; do
       case "$line" in
         *key=\"integrity\"*) event_key[$s]=integrity ;;
         *key=\"CCDC_modify_ssh_config\"*) event_key[$s]=CCDC_modify_ssh_config ;;
+        *key=\"CCDC_modify_passwd\"*) event_key[$s]=CCDC_modify_passwd ;;
+        *key=\"CCDC_modify_services\"*) event_key[$s]=CCDC_modify_services ;;
+        *key=\"CCDC_modify_sudoers\"*) event_key[$s]=CCDC_modify_sudoers ;;
         *key=\"CCDC_modify_ssh_user\"*) event_key[$s]=CCDC_modify_ssh_user ;;
         *key=\"CCDC_modify_bashrc_user\"*) event_key[$s]=CCDC_modify_bashrc_user ;;
         *key=\"modprobe\"*) event_key[$s]=modprobe ;;
